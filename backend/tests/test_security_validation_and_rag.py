@@ -170,7 +170,9 @@ async def test_upload_validation_sort_guard_and_ai_failures(client, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_rag_empty_citations_and_foreign_paper_filter(client):
+async def test_rag_empty_citations_and_foreign_paper_filter(client, monkeypatch):
+    # Keep this multi-request workflow independent of other tests' request quotas.
+    monkeypatch.setattr("app.core.rate_limit._limiter", None)
     u1 = await client.post(
         "/api/auth/register",
         json={
@@ -203,14 +205,14 @@ async def test_rag_empty_citations_and_foreign_paper_filter(client):
         headers=h1,
         files={"file": ("owner.pdf", pdf1, "application/pdf")},
     )
+    p1_id = up1.json()["id"]
+    assert (await wait_for_paper_status(client, h1, p1_id))["status"] == "completed"
     up2 = await client.post(
         "/api/papers/upload",
         headers=h2,
         files={"file": ("other.pdf", pdf2, "application/pdf")},
     )
-    p1_id = up1.json()["id"]
     p2_id = up2.json()["id"]
-    assert (await wait_for_paper_status(client, h1, p1_id))["status"] == "completed"
     assert (await wait_for_paper_status(client, h2, p2_id))["status"] == "completed"
 
     conv = await client.post(
@@ -246,6 +248,34 @@ async def test_rag_empty_citations_and_foreign_paper_filter(client):
     conv_detail = await client.get(f"/api/chat/conversations/{conv_id}", headers=h1)
     assert conv_detail.status_code == 200
     assert conv_detail.json()["paper_ids"] == [p1_id]
+
+    messages = f"/api/chat/conversations/{conv_id}/messages"
+    question = "What does the paper say about OCR?"
+    with patch(
+        "app.services.rag_service.vector_service.search_user_chunks", return_value=[]
+    ) as search:
+        for unavailable in [p2_id, "00000000-0000-0000-0000-000000000000"]:
+            rejected = await client.post(
+                messages, headers=h1, json={"question": question, "paper_ids": [unavailable]}
+            )
+            assert rejected.status_code == 400
+            assert "selected papers" in rejected.json()["detail"]
+        search.assert_not_called()
+
+        # The previous scope survives rejection. Only an explicit reset widens it.
+        reused = await client.post(messages, headers=h1, json={"question": question})
+        assert reused.status_code == 200
+        assert search.call_args.kwargs["paper_ids"] == [p1_id]
+        reset = await client.post(
+            messages, headers=h1, json={"question": question, "paper_ids": []}
+        )
+        assert reset.status_code == 200
+        assert search.call_args.kwargs["paper_ids"] is None
+
+    invalid = await client.post(
+        "/api/chat/conversations", headers=h1, json={"title": "Unavailable", "paper_ids": [p2_id]}
+    )
+    assert invalid.status_code == 400
 
 
 @pytest.mark.asyncio

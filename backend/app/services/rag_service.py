@@ -33,6 +33,11 @@ class RagService:
             )
         ).scalars().all()
         valid_set = set(valid_rows)
+        if not valid_set:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="None of the selected papers are available. Please update your selection.",
+            )
         return [pid for pid in dict.fromkeys(paper_ids) if pid in valid_set]
 
     async def create_conversation(
@@ -105,6 +110,7 @@ class RagService:
         top_k: int = 6,
     ) -> tuple[Message, Message]:
         conv = await self.get_conversation(db, user.id, conversation_id)
+        # Omitted IDs reuse the conversation scope. An explicit [] searches all owned papers.
         if paper_ids is not None:
             owned_paper_ids = await self._filter_owned_paper_ids(db, user.id, paper_ids)
             target_paper_ids = owned_paper_ids or None

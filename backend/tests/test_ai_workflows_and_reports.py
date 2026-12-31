@@ -73,18 +73,22 @@ async def test_full_research_pipeline_and_reports(client):
         files={"file": ("indicbert.pdf", p1_bytes, "application/pdf")},
         data={"title": "IndicBERT Paper", "language": "en-IN"},
     )
+    # Let the first background job finish writing to SQLite before the second upload.
+    assert up1.status_code == 201
+    p1_id = up1.json()["id"]
+    s1 = await wait_for_paper_status(client, headers, p1_id)
+    assert s1["status"] == "completed"
+
     up2 = await client.post(
         "/api/papers/upload",
         headers=headers,
         files={"file": ("sangraha.pdf", p2_bytes, "application/pdf")},
         data={"title": "Sangraha Paper", "language": "en-IN"},
     )
-    assert up1.status_code == 201 and up2.status_code == 201
-    p1_id = up1.json()["id"]
+    assert up2.status_code == 201
     p2_id = up2.json()["id"]
-    s1 = await wait_for_paper_status(client, headers, p1_id)
     s2 = await wait_for_paper_status(client, headers, p2_id)
-    assert s1["status"] == "completed" and s2["status"] == "completed"
+    assert s2["status"] == "completed"
 
     # 1. RAG Chat
     conv = await client.post(
